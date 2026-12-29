@@ -319,7 +319,7 @@ extern "C" int re4_desktop_log_tail(char *out, int size) {
 }
 
 #ifdef _WIN32
-int main(int argc, char *argv[])
+int main(int argc, char *argv[]) {
 #else
 extern "C" int re4_desktop_main(int argc, char **argv) {
 #endif
