@@ -1,0 +1,17 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+**/.cxx/
+.host-tests/
+*.apk
+*.aab
+*.jks
+
+# Converted game videos (never commit game data)
+app/src/main/assets/movies/*.mp4
+
+# core mode: built by port/tools/whole_build_android.sh (WSL), never committed
+app/src/core/jniLibs/
+app/src/core/assets/
+app/src/core/assets/core-libs.properties

@@ -1,0 +1,60 @@
+build/
+build.ninja
+.ninja_deps
+.ninja_log
+objdiff.json
+compile_commands.json
+orig/*/*
+!orig/*/.gitkeep
+__pycache__/
+*.pyc
+
+# ProDG compiler temp files
+*.TMP.*
+build.ninja.*.tmp
+objdiff.json.*.tmp
+.ninja_lock
+
+# native SN GCC build (tools/sn-gcc/build.sh)
+tools/sn-gcc/src/
+tools/sn-gcc/obj/
+tools/sn-gcc/cc1
+tools/sn-gcc/cc1plus
+
+# external checkouts used by tools/research/mwccdbg (see its README)
+tools/research/mwccdbg/mwcc-debugger
+tools/research/mwccdbg/retrowin32
+
+# texture packs (the player's own; never in the repository, port/docs/textur-lader-plan.md)
+*.c4tex
+*.c4tex.part
+
+# --- CubeEvil4 local data, packs & build outputs ---
+port/build/
+build/
+dist/
+*.o
+*.a
+*.so
+*.dll
+*.exe
+*.iso
+*.rvz
+*.gcm
+*.c4pak
+*.c4tex
+*.c4tex.bak
+*.c4tex.tmp
+*.gci
+*.hdr
+*.sfd
+backup_hdr
+CubeEvil4*.log*
+imgui.ini
+data/
+memcard/
+pbr_output/
+unpacked/
+__pycache__/
+*.pyc
+!assets/env.hdr
