@@ -110,7 +110,7 @@ GITIGNORE_RULES = [
     "backup_hdr",
     "CubeEvil4*.log*",
     "imgui.ini",
-    "data/",
+    "/data/",
     "memcard/",
     "pbr_output/",
     "unpacked/",

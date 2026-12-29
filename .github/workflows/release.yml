@@ -15,9 +15,6 @@ env:
   GLSLANG_TAG: "13.1.1"
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # 1. Linux x86_64 Standalone Release (Ubuntu 24.04, Clang + Ninja)
-  # ---------------------------------------------------------------------------
   build-linux:
     name: Linux x86_64
     runs-on: ubuntu-24.04
@@ -32,6 +29,7 @@ jobs:
             clang lld llvm cmake ninja-build pkg-config patchelf python3 git curl ca-certificates \
             libvulkan-dev libgles-dev libegl-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
+            libxss-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev \
             libdrm-dev libgbm-dev
@@ -42,20 +40,20 @@ jobs:
           git clone --depth 1 --branch "${IMGUI_TAG}" https://github.com/ocornut/imgui.git "$HOME/ci-tools/imgui"
           git clone --depth 1 --branch "${GLSLANG_TAG}" https://github.com/KhronosGroup/glslang.git "$HOME/ci-tools/glslang"
 
-      - name: Build and install SDL3 (${{ env.SDL3_VERSION }})
+      - name: Build SDL3 (${{ env.SDL3_VERSION }}) for Linux
         run: |
           mkdir -p "$HOME/ci-tools/sdl3-src" "$HOME/ci-tools/sdl3-build" "$HOME/ci-tools/sdl3"
-          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
+          curl -fSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
             | tar -xz --strip-components=1 -C "$HOME/ci-tools/sdl3-src"
           cmake -S "$HOME/ci-tools/sdl3-src" -B "$HOME/ci-tools/sdl3-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_INSTALL_PREFIX="$HOME/ci-tools/sdl3" \
-            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
-          cmake --build "$HOME/ci-tools/sdl3-build"
-          cmake --install "$HOME/ci-tools/sdl3"
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF
+          ninja -C "$HOME/ci-tools/sdl3-build" install
 
-      - name: Build CubeEvil4 core (port/whole)
+      - name: Build game core (port/whole)
         run: |
           cmake -S port/whole -B port/build/whole-x86_64-O2 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -63,7 +61,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++
           ninja -C port/build/whole-x86_64-O2
 
-      - name: Build CubeEvil4 desktop shell (port/desktop)
+      - name: Build desktop Vulkan shell (port/desktop)
         run: |
           cmake -S port/desktop -B port/build/desktop-linux -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -72,19 +70,56 @@ jobs:
             -DRE4_CORE_BUILD="$PWD/port/build/whole-x86_64-O2" \
             -DRE4_SDL3="$HOME/ci-tools/sdl3" \
             -DRE4_IMGUI="$HOME/ci-tools/imgui" \
-            -DRE4_GLSLANG_DIR="$HOME/ci-tools/glslang" \
-            -DRE4_VULKAN_HEADERS="/usr/include" \
-            -DRE4_KHR_HEADERS="/usr/include"
+            -DRE4_GLSLANG_DIR="$HOME/ci-tools/glslang"
           ninja -C port/build/desktop-linux CubeEvil4
 
       - name: Package standalone Linux archive
         run: |
-          export LD_LIBRARY_PATH="$HOME/ci-tools/sdl3/lib:$PWD/port/build/whole-x86_64-O2:${LD_LIBRARY_PATH:-}"
-          python3 tools/prep_crossplatform_release.py package-linux --name CubeEvil4-linux-x86_64
-          if [ -f assets/env.hdr ]; then
-            cp assets/env.hdr dist/CubeEvil4-linux-x86_64/data/textures/env.hdr
-            tar -C dist -czf dist/CubeEvil4-linux-x86_64.tar.gz CubeEvil4-linux-x86_64
+          set -euo pipefail
+          OUT="dist/CubeEvil4-linux-x86_64"
+          rm -rf "$OUT"
+          mkdir -p "$OUT/data/textures" "$OUT/tools"
+
+          cp port/build/desktop-linux/CubeEvil4 "$OUT/"
+          cp port/build/desktop-linux/libCubeEvil4_shell.so "$OUT/"
+          cp port/build/whole-x86_64-O2/libre4_main.so "$OUT/"
+          cp port/build/whole-x86_64-O2/libre4_platform.so "$OUT/"
+
+          SDL_LIB=$(find "$HOME/ci-tools/sdl3" -name 'libSDL3.so.0*' -type f | head -n 1)
+          if [ -n "$SDL_LIB" ]; then
+            cp -L "$SDL_LIB" "$OUT/libSDL3.so.0"
           fi
+
+          if [ -d port/build/desktop-linux/assets ]; then
+            cp -rL port/build/desktop-linux/assets "$OUT/assets"
+          fi
+          if [ -d port/build/whole-x86_64-O2/modules ]; then
+            cp -rL port/build/whole-x86_64-O2/modules "$OUT/modules"
+          fi
+
+          for so in libCubeEvil4_shell.so libre4_main.so libre4_platform.so; do
+            if [ -f "$OUT/$so" ]; then
+              patchelf --set-rpath '$ORIGIN' "$OUT/$so" || true
+            fi
+          done
+          if [ -d "$OUT/modules" ]; then
+            for mod in "$OUT/modules"/*.so; do
+              [ -f "$mod" ] && patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$mod" || true
+            done
+          fi
+
+          if [ -f assets/env.hdr ]; then
+            cp assets/env.hdr "$OUT/data/textures/env.hdr"
+          fi
+
+          for tool in pbr_texgen.py fix_pbr_coverage.py pack_discs_c4pak.py pack_basis_c4tex.py; do
+            [ -f "tools/$tool" ] && cp "tools/$tool" "$OUT/tools/"
+          done
+          for doc in LICENSE LICENSE-GPL README.md; do
+            [ -f "$doc" ] && cp "$doc" "$OUT/"
+          done
+
+          tar -C dist -czf dist/CubeEvil4-linux-x86_64.tar.gz CubeEvil4-linux-x86_64
           ls -lh dist/CubeEvil4-linux-x86_64.tar.gz
 
       - name: Upload Linux release artifact
@@ -93,9 +128,6 @@ jobs:
           name: CubeEvil4-linux-x86_64
           path: dist/CubeEvil4-linux-x86_64.tar.gz
 
-  # ---------------------------------------------------------------------------
-  # 2. Windows 10/11 x64 Standalone Release (Cross-compiled with llvm-mingw)
-  # ---------------------------------------------------------------------------
   build-windows:
     name: Windows x64 (llvm-mingw)
     runs-on: ubuntu-24.04
@@ -103,45 +135,45 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install host cross-build tools & Khronos/Vulkan headers
+      - name: Install host tools and Khronos/Vulkan headers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build python3 git curl ca-certificates xz-utils zip \
+            cmake ninja-build python3 git curl ca-certificates zip xz-utils \
             libvulkan-dev libgles-dev libegl-dev
 
-      - name: Download llvm-mingw (UCRT x86_64) toolchain
+      - name: Fetch llvm-mingw (UCRT), SDL3 MinGW, Dear ImGui and glslang
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/win-tools"
-          URL=$(python3 -c '
+
+          MINGW_URL=$(python3 -c '
           import json, urllib.request
           req = urllib.request.Request(
               "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest",
               headers={"User-Agent": "CubeEvil4-CI"},
           )
-          data = json.loads(urllib.request.urlopen(req).read())
+          data = json.loads(urllib.request.urlopen(req).read().decode())
           for a in data.get("assets", []):
               n = a["name"]
-              if "ucrt-ubuntu-" in n and n.endswith("-x86_64.tar.xz"):
+              if "ucrt-ubuntu-22.04-x86_64.tar.xz" in n:
                   print(a["browser_download_url"])
                   break
           ')
-          test -n "$URL"
-          echo "Downloading $URL"
-          curl -fsSL "$URL" | tar -xJ -C "$HOME/win-tools"
+          echo "Downloading llvm-mingw: $MINGW_URL"
+          curl -fSL "$MINGW_URL" | tar -xJ -C "$HOME/win-tools"
           MINGW_DIR=$(ls -d "$HOME/win-tools"/llvm-mingw-*-ucrt-ubuntu-*-x86_64 | sort | tail -n 1)
           echo "RE4_LLVM_MINGW=$MINGW_DIR" >> "$GITHUB_ENV"
-          echo "Toolchain ready at: $MINGW_DIR"
 
-      - name: Download SDL3 (${{ env.SDL3_VERSION }}) MinGW release + ImGui + glslang
-        run: |
-          mkdir -p "$HOME/win-tools/sdl3"
-          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/win-tools/sdl3"
+          curl -fSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz" \
+            | tar -xz -C "$HOME/win-tools"
+          SDL3_WIN=$(ls -d "$HOME/win-tools"/SDL3-${SDL3_VERSION}/x86_64-w64-mingw32 | head -n 1)
+          echo "RE4_SDL3_WIN=$SDL3_WIN" >> "$GITHUB_ENV"
+
           git clone --depth 1 --branch "${IMGUI_TAG}" https://github.com/ocornut/imgui.git "$HOME/win-tools/imgui"
           git clone --depth 1 --branch "${GLSLANG_TAG}" https://github.com/KhronosGroup/glslang.git "$HOME/win-tools/glslang"
 
-      - name: Cross-compile CubeEvil4 core (port/whole -> win64)
+      - name: Cross-compile game core for Windows x64 (port/whole)
         run: |
           cmake -S port/whole -B port/build/whole-win64 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -149,34 +181,35 @@ jobs:
             -DRE4_LLVM_MINGW="$RE4_LLVM_MINGW"
           ninja -C port/build/whole-win64
 
-      - name: Cross-compile CubeEvil4 desktop shell (port/desktop -> win64)
+      - name: Cross-compile desktop Vulkan shell for Windows x64 (port/desktop)
         run: |
           cmake -S port/desktop -B port/build/desktop-win64 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/port/whole/cmake/windows-x86_64.cmake" \
             -DRE4_LLVM_MINGW="$RE4_LLVM_MINGW" \
             -DRE4_CORE_BUILD="$PWD/port/build/whole-win64" \
-            -DRE4_SDL3="$HOME/win-tools/sdl3/x86_64-w64-mingw32" \
-            -DRE4_IMGUI="$HOME/win-tools/imgui" \
-            -DRE4_GLSLANG_DIR="$HOME/win-tools/glslang" \
+            -DRE4_SDL3="$RE4_SDL3_WIN" \
             -DRE4_VULKAN_HEADERS="/usr/include" \
-            -DRE4_KHR_HEADERS="/usr/include"
+            -DRE4_KHR_HEADERS="/usr/include" \
+            -DRE4_IMGUI="$HOME/win-tools/imgui" \
+            -DRE4_GLSLANG_DIR="$HOME/win-tools/glslang"
           ninja -C port/build/desktop-win64 CubeEvil4
 
-      - name: Package standalone Windows x64 ZIP
+      - name: Package standalone Windows x64 zip
         run: |
+          set -euo pipefail
           OUT="dist/CubeEvil4-windows-x64"
           rm -rf "$OUT"
-          mkdir -p "$OUT/data/textures" "$OUT/modules" "$OUT/tools"
+          mkdir -p "$OUT/data/textures" "$OUT/tools"
 
           cp port/build/desktop-win64/CubeEvil4.exe "$OUT/"
           find port/build/desktop-win64 -maxdepth 1 -name '*.dll' -exec cp {} "$OUT/" \;
-
           cp port/build/whole-win64/libre4_main.dll "$OUT/"
           cp port/build/whole-win64/libre4_platform.dll "$OUT/"
-          cp port/build/whole-win64/modules/*.dll "$OUT/modules/"
 
-          cp "$HOME/win-tools/sdl3/x86_64-w64-mingw32/bin/SDL3.dll" "$OUT/"
+          if [ -f "$RE4_SDL3_WIN/bin/SDL3.dll" ]; then
+            cp "$RE4_SDL3_WIN/bin/SDL3.dll" "$OUT/"
+          fi
           for dll in libc++.dll libunwind.dll libwinpthread-1.dll; do
             if [ -f "$RE4_LLVM_MINGW/x86_64-w64-mingw32/bin/$dll" ]; then
               cp "$RE4_LLVM_MINGW/x86_64-w64-mingw32/bin/$dll" "$OUT/"
@@ -184,40 +217,23 @@ jobs:
           done
 
           if [ -d port/build/desktop-win64/assets ]; then
-            cp -r port/build/desktop-win64/assets "$OUT/"
+            cp -rL port/build/desktop-win64/assets "$OUT/assets"
           fi
+          if [ -d port/build/whole-win64/modules ]; then
+            mkdir -p "$OUT/modules"
+            cp port/build/whole-win64/modules/*.dll "$OUT/modules/"
+          fi
+
           if [ -f assets/env.hdr ]; then
             cp assets/env.hdr "$OUT/data/textures/env.hdr"
           fi
 
-          for t in pbr_texgen.py fix_pbr_coverage.py pack_discs_c4pak.py pack_basis_c4tex.py; do
-            [ -f "tools/$t" ] && cp "tools/$t" "$OUT/tools/"
+          for tool in pbr_texgen.py fix_pbr_coverage.py pack_discs_c4pak.py pack_basis_c4tex.py; do
+            [ -f "tools/$tool" ] && cp "tools/$tool" "$OUT/tools/"
           done
           for doc in LICENSE LICENSE-GPL README.md; do
             [ -f "$doc" ] && cp "$doc" "$OUT/"
           done
-
-          cat > "$OUT/README_STANDALONE.txt" <<'EOF'
-          CubeEvil4 (Enhanced Windows x64 Standalone)
-          ===========================================
-
-          Quick Start
-          -----------
-          1. Run CubeEvil4.exe from this folder.
-          2. Provide your own legally dumped GameCube Resident Evil 4 Disc 1 & Disc 2
-             images (ISO/RVZ) in the setup prompt, OR place your pre-packed
-             re4_discs.c4pak into data\re4_discs.c4pak.
-
-          Optional HD + PBR Texture Packs
-          -------------------------------
-          Place your own packs into data\textures\:
-            - data\textures\re4_hd.c4tex
-            - data\textures\re4_hd_nrm.c4tex
-            - data\textures\re4_hd_orm.c4tex
-
-          Helper scripts for building .c4pak and _nrm/_orm packs from your own
-          dumps are included in tools\.
-          EOF
 
           (cd dist && zip -r -9 CubeEvil4-windows-x64.zip CubeEvil4-windows-x64)
           ls -lh dist/CubeEvil4-windows-x64.zip
@@ -228,25 +244,28 @@ jobs:
           name: CubeEvil4-windows-x64
           path: dist/CubeEvil4-windows-x64.zip
 
-  # ---------------------------------------------------------------------------
-  # 3. Publish GitHub Release automatically on v* tags
-  # ---------------------------------------------------------------------------
   publish-release:
     name: Publish GitHub Release
     needs: [build-linux, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
-      - name: Download built archives
+      - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
+          name: CubeEvil4-linux-x86_64
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CubeEvil4-windows-x64
+          path: release-assets
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/CubeEvil4-linux-x86_64.tar.gz
-            dist/CubeEvil4-windows-x64.zip
+            release-assets/CubeEvil4-linux-x86_64.tar.gz
+            release-assets/CubeEvil4-windows-x64.zip
