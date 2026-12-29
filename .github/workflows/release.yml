@@ -142,10 +142,17 @@ jobs:
             cmake ninja-build python3 git curl ca-certificates zip xz-utils \
             libvulkan-dev libgles-dev libegl-dev
 
-      - name: Fetch llvm-mingw (UCRT), SDL3 MinGW, Dear ImGui and glslang
+      - name: Fetch llvm-mingw (UCRT), SDL3 MinGW, Dear ImGui, glslang and isolated Vulkan/KHR headers
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/win-tools"
+          mkdir -p "$HOME/win-tools" "$HOME/win-tools/khr-headers"
+
+          # Copy ONLY platform-independent Vulkan/Khronos headers (never pass /usr/include to MinGW!)
+          for d in vulkan vk_video GLES3 KHR EGL; do
+            if [ -d "/usr/include/$d" ]; then
+              cp -r "/usr/include/$d" "$HOME/win-tools/khr-headers/"
+            fi
+          done
 
           MINGW_URL=$(python3 -c '
           import json, urllib.request
@@ -189,8 +196,8 @@ jobs:
             -DRE4_LLVM_MINGW="$RE4_LLVM_MINGW" \
             -DRE4_CORE_BUILD="$PWD/port/build/whole-win64" \
             -DRE4_SDL3="$RE4_SDL3_WIN" \
-            -DRE4_VULKAN_HEADERS="/usr/include" \
-            -DRE4_KHR_HEADERS="/usr/include" \
+            -DRE4_VULKAN_HEADERS="$HOME/win-tools/khr-headers" \
+            -DRE4_KHR_HEADERS="$HOME/win-tools/khr-headers" \
             -DRE4_IMGUI="$HOME/win-tools/imgui" \
             -DRE4_GLSLANG_DIR="$HOME/win-tools/glslang"
           ninja -C port/build/desktop-win64 CubeEvil4
